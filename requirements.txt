@@ -1,0 +1,80 @@
+# Multilingual Speaker-Aware Meeting Assistant
+# Requirements — tested on Python 3.10+
+# Install: pip install -r requirements.txt
+
+#  Core Deep Learning 
+torch>=2.1.0
+torchaudio>=2.1.0
+# torchvision intentionally excluded — not used by this project and
+# causes circular import errors when loaded alongside torchaudio
+
+#  ASR: WhisperX (batched inference + forced alignment) 
+whisperx @ git+https://github.com/m-bain/whisperx.git
+# WhisperX uses faster-whisper internally — no need to install separately
+
+#  Speaker Diarization 
+pyannote.audio>=3.1.0           # State-of-the-art diarization (WavLM backbone)
+pyannote.core>=5.0.0
+pyannote.metrics>=3.2.0         # DER evaluation
+
+#  Transformers & NLP 
+transformers>=4.36.0
+sentence-transformers>=2.3.0    # Speaker embeddings & semantic similarity
+accelerate>=0.25.0
+datasets>=2.16.0                # HuggingFace datasets (AMI, CommonVoice, etc.)
+tokenizers>=0.15.0
+peft>=0.7.0                     # LoRA / Parameter-Efficient Fine-Tuning
+
+#  Evaluation Metrics 
+evaluate>=0.4.0                 # HuggingFace evaluate (WER, ROUGE, F1)
+jiwer>=3.0.0                    # Word Error Rate computation
+rouge-score>=0.1.2              # ROUGE for summarization
+
+#  Language Detection & Code-Switching 
+langdetect>=1.0.9
+langid>=1.1.6
+
+#  Emotion & Sentiment 
+speechbrain>=0.5.16             # Speech-based emotion recognition (ECAPA-TDNN)
+textblob>=0.17.1
+
+#  Audio Processing 
+librosa>=0.10.1
+soundfile>=0.12.1
+pydub>=0.25.1
+noisereduce>=3.0.0              # Spectral noise reduction
+webrtcvad>=2.0.10               # Voice activity detection (optional)
+
+#  NLP Utilities 
+spacy>=3.7.0
+nltk>=3.8.1
+scikit-learn>=1.3.0             # Classification reports, metrics
+sumy>=0.11.0                    # Extractive summarization fallback
+
+#  Analytics & Visualization 
+pandas>=2.1.0
+numpy>=1.24.0
+matplotlib>=3.8.0
+seaborn>=0.13.0
+plotly>=5.18.0
+
+#  API & Serving 
+fastapi>=0.104.0
+uvicorn>=0.24.0
+python-multipart>=0.0.6         # Required for FastAPI file uploads
+websockets>=12.0                # WebSocket support for progress streaming
+gradio>=4.8.0                   # Quick interactive web UI
+
+#  Quantization & Optimization 
+bitsandbytes>=0.41.0            # 8-bit/4-bit quantization (GPU)
+ctranslate2>=3.24.0             # Used by faster-whisper
+
+#  Utilities 
+tqdm>=4.66.0
+pyyaml>=6.0.1
+python-dotenv>=1.0.0
+loguru>=0.7.2
+rich>=13.7.0                    # Beautiful terminal output with progress bars
+
+#  Optional: Model quantization for CPU inference 
+# optimum>=1.16.0               # Uncomment for ONNX export / quantization
