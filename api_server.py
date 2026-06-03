@@ -1,6 +1,7 @@
 
 
 import os
+import re
 import uuid
 import json
 import asyncio
@@ -15,21 +16,29 @@ import torch
 from fastapi import (
     FastAPI, File, Form, UploadFile, HTTPException,
     BackgroundTasks, WebSocket, WebSocketDisconnect,
-    Depends, Header, status
+    Depends, Header, Query, status
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, FileResponse
 from pydantic import BaseModel, Field
 from loguru import logger
 
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+
 class Config:
     HF_TOKEN: str = os.getenv("HF_TOKEN", "")
-    API_KEY: str = os.getenv("API_KEY", "dev-key-change-in-production")
+    API_KEY: str = os.getenv("API_KEY", "")
     ASR_MODEL: str = os.getenv("ASR_MODEL", "large-v3")
     DEVICE: str = os.getenv("DEVICE", "auto")
     MAX_AUDIO_SIZE_MB: int = int(os.getenv("MAX_AUDIO_SIZE_MB", "500"))
     RESULTS_DIR: str = os.getenv("RESULTS_DIR", "./api_results")
     ALLOWED_AUDIO_FORMATS: list = [".wav", ".mp3", ".m4a", ".flac", ".ogg", ".mp4"]
+    CORS_ORIGINS: list = [
+        origin.strip()
+        for origin in os.getenv("CORS_ORIGINS", "http://localhost:7860").split(",")
+        if origin.strip()
+    ]
+    ENABLE_DOCS: bool = os.getenv("ENABLE_DOCS", "false").lower() in ("true", "1", "yes")
 
 config = Config()
 os.makedirs(config.RESULTS_DIR, exist_ok=True)
@@ -132,11 +141,32 @@ def get_speech_emotion_pipeline():
 
 async def verify_api_key(x_api_key: str = Header(None)):
 
-    if config.API_KEY and x_api_key != config.API_KEY:
+    if not config.API_KEY:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Server API key not configured. Set the API_KEY environment variable.",
+        )
+    if not x_api_key or not _constant_time_compare(x_api_key, config.API_KEY):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid API key. Provide it as X-API-Key header.",
+            detail="Invalid or missing API key. Provide it as X-API-Key header.",
         )
+
+
+def _constant_time_compare(a: str, b: str) -> bool:
+    """Compare two strings in constant time to prevent timing attacks."""
+    import hmac
+    return hmac.compare_digest(a.encode(), b.encode())
+
+
+def _validate_job_id(job_id: str) -> str:
+    """Validate job_id is a UUID to prevent path traversal."""
+    if not _UUID_RE.match(job_id):
+        raise HTTPException(
+            status_code=400,
+            detail="Invalid job ID format. Expected a UUID.",
+        )
+    return job_id
 
 async def broadcast_progress(job_id: str, progress: float, message: str):
 
@@ -229,13 +259,14 @@ async def process_audio_job(
         logger.info(f"Job {job_id} completed successfully.")
 
     except Exception as e:
-        error_msg = f"{type(e).__name__}: {str(e)}"
-        logger.error(f"Job {job_id} failed: {error_msg}")
+        internal_msg = f"{type(e).__name__}: {str(e)}"
+        logger.error(f"Job {job_id} failed: {internal_msg}")
         logger.debug(traceback.format_exc())
+        client_msg = "An internal error occurred during analysis."
         jobs[job_id].status = "failed"
-        jobs[job_id].error = error_msg
-        jobs[job_id].message = f"Failed: {error_msg}"
-        await broadcast_progress(job_id, -1, f"❌ Failed: {error_msg}")
+        jobs[job_id].error = client_msg
+        jobs[job_id].message = f"Failed: {client_msg}"
+        await broadcast_progress(job_id, -1, f"❌ Failed: {client_msg}")
 
     finally:
         try:
@@ -310,6 +341,11 @@ async def lifespan(app: FastAPI):
     if torch.cuda.is_available():
         logger.info(f"GPU: {torch.cuda.get_device_name(0)}")
     logger.info(f"Results dir: {config.RESULTS_DIR}")
+    if not config.API_KEY:
+        logger.warning(
+            "⚠️  API_KEY is not set! All authenticated endpoints will return 503. "
+            "Set the API_KEY environment variable before serving traffic."
+        )
     logger.info(f"API ready. HF_TOKEN set: {'yes' if config.HF_TOKEN else 'NO - diarization will fail'}")
 
     yield  # App runs
@@ -325,16 +361,16 @@ app = FastAPI(
     ),
     version="1.0.0",
     lifespan=lifespan,
-    docs_url="/docs",
-    redoc_url="/redoc",
+    docs_url="/docs" if config.ENABLE_DOCS else None,
+    redoc_url="/redoc" if config.ENABLE_DOCS else None,
 )
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict in production
+    allow_origins=config.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
+    allow_headers=["X-API-Key", "Content-Type", "Authorization"],
 )
 
 
@@ -471,14 +507,17 @@ async def analyze_transcript(
     return job
 
 @app.get("/jobs/{job_id}", response_model=JobStatus, tags=["Jobs"])
-async def get_job_status(job_id: str):
+async def get_job_status(job_id: str, _: None = Depends(verify_api_key)):
 
+    _validate_job_id(job_id)
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail=f"Job not found: {job_id}")
     return jobs[job_id]
 
 @app.get("/results/{job_id}", tags=["Results"])
 async def get_full_results(job_id: str, _: None = Depends(verify_api_key)):
+
+    _validate_job_id(job_id)
 
     if job_id not in jobs:
         raise HTTPException(status_code=404, detail="Job not found")
@@ -503,7 +542,11 @@ async def get_full_results(job_id: str, _: None = Depends(verify_api_key)):
 @app.get("/results/{job_id}/download", tags=["Results"])
 async def download_results(job_id: str, _: None = Depends(verify_api_key)):
 
-    result_path = Path(config.RESULTS_DIR) / f"{job_id}.json"
+    _validate_job_id(job_id)
+    result_path = (Path(config.RESULTS_DIR) / f"{job_id}.json").resolve()
+    results_dir = Path(config.RESULTS_DIR).resolve()
+    if not str(result_path).startswith(str(results_dir)):
+        raise HTTPException(status_code=400, detail="Invalid job ID")
     if not result_path.exists():
         raise HTTPException(status_code=404, detail="Results file not found")
     return FileResponse(
@@ -513,7 +556,7 @@ async def download_results(job_id: str, _: None = Depends(verify_api_key)):
     )
 
 @app.get("/summary/{job_id}", response_model=MeetingSummaryResponse, tags=["Results"])
-async def get_summary(job_id: str):
+async def get_summary(job_id: str, _: None = Depends(verify_api_key)):
 
     _check_completed(job_id)
     data = results.get(job_id, {})
@@ -531,14 +574,14 @@ async def get_summary(job_id: str):
     )
 
 @app.get("/speakers/{job_id}", tags=["Results"])
-async def get_speaker_profiles(job_id: str):
+async def get_speaker_profiles(job_id: str, _: None = Depends(verify_api_key)):
 
     _check_completed(job_id)
     data = results.get(job_id, {})
     return data.get("analysis", {}).get("speaker_profiles", {})
 
 @app.get("/action-items/{job_id}", tags=["Results"])
-async def get_action_items(job_id: str):
+async def get_action_items(job_id: str, _: None = Depends(verify_api_key)):
 
     _check_completed(job_id)
     data = results.get(job_id, {})
@@ -551,6 +594,7 @@ async def get_transcript(
     speaker: Optional[str] = None,
     language: Optional[str] = None,
     include_metadata: bool = False,
+    _: None = Depends(verify_api_key),
 ):
 
     _check_completed(job_id)
@@ -575,7 +619,7 @@ async def get_transcript(
     }
 
 @app.get("/analytics/{job_id}", tags=["Results"])
-async def get_analytics(job_id: str):
+async def get_analytics(job_id: str, _: None = Depends(verify_api_key)):
 
     _check_completed(job_id)
     data = results.get(job_id, {})
@@ -612,8 +656,12 @@ async def list_jobs(
 
 
 @app.websocket("/ws/progress/{job_id}")
-async def websocket_progress(websocket: WebSocket, job_id: str):
+async def websocket_progress(websocket: WebSocket, job_id: str, api_key: Optional[str] = Query(None)):
 
+    if not config.API_KEY or not api_key or not _constant_time_compare(api_key, config.API_KEY):
+        await websocket.close(code=4401, reason="Invalid or missing API key")
+        return
+    _validate_job_id(job_id)
     await websocket.accept()
 
     if job_id not in ws_connections:

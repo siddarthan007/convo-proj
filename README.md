@@ -90,7 +90,12 @@ python app.py --ui --hf_token YOUR_HF_TOKEN
 ### 6. Launch the FastAPI Server
 
 ```bash
-HF_TOKEN=your_token uvicorn 06_api_server:app --host 0.0.0.0 --port 8000
+API_KEY=$(python -c "import secrets; print(secrets.token_urlsafe(32))") \
+  HF_TOKEN=your_token \
+  uvicorn api_server:app --host 0.0.0.0 --port 8000
+
+# Enable interactive docs (disabled by default)
+ENABLE_DOCS=true API_KEY=your_key HF_TOKEN=your_token uvicorn api_server:app --host 0.0.0.0 --port 8000
 # Docs: http://localhost:8000/docs
 ```
 
@@ -117,7 +122,7 @@ curl http://localhost:8000/health
 
 # Process a meeting
 curl -X POST http://localhost:8000/analyze \
-     -H "X-API-Key: dev-key-change-in-production" \
+     -H "X-API-Key: $API_KEY" \
      -F "audio=@meeting.wav" \
      -F "num_speakers=3" \
      -F "primary_language=en"
@@ -125,13 +130,13 @@ curl -X POST http://localhost:8000/analyze \
 # Response: {"job_id": "abc123", "status": "queued", ...}
 
 # Poll progress
-curl http://localhost:8000/jobs/abc123
+curl -H "X-API-Key: $API_KEY" http://localhost:8000/jobs/abc123
 
 # Get results when complete
-curl http://localhost:8000/results/abc123
+curl -H "X-API-Key: $API_KEY" http://localhost:8000/results/abc123
 
 # WebSocket progress (JavaScript)
-const ws = new WebSocket("ws://localhost:8000/ws/progress/abc123");
+const ws = new WebSocket("ws://localhost:8000/ws/progress/abc123?api_key=YOUR_KEY");
 ws.onmessage = (e) => console.log(JSON.parse(e.data));
 ```
 
