@@ -2,12 +2,10 @@
 
 import os
 import json
-import warnings
-import logging
+import time
 from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Optional
-import time
 
 import numpy as np
 import torch
@@ -28,12 +26,16 @@ from rich.console import Console
 from rich.progress import Progress, SpinnerColumn, TextColumn
 from rich.table import Table
 
-from transformers import logging as transformers_logging
-transformers_logging.set_verbosity_error()
-logging.getLogger("transformers.modeling_utils").setLevel(logging.ERROR)
+from utils import (
+    suppress_transformers_logging,
+    resolve_device_string,
+    resolve_pipeline_device,
+    save_json,
+    LANGUAGE_NAMES,
+)
 
+suppress_transformers_logging()
 DetectorFactory.seed = 42  # reproducibility
-warnings.filterwarnings("ignore")
 
 console = Console()
 
@@ -214,11 +216,7 @@ class SpeakerDiarizer:
         self.num_speakers = num_speakers
         self.min_speakers = min_speakers
         self.max_speakers = max_speakers
-
-        if device == "auto":
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        else:
-            self.device = device
+        self.device = resolve_device_string(device)
 
         logger.info(f"Loading WhisperX diarization pipeline on {self.device}...")
         self.pipeline = DiarizationPipeline(
@@ -252,33 +250,7 @@ class SpeakerDiarizer:
 
 class MultilingualASR:
 
-    WHISPER_LANGUAGES = {
-        "en": "English", "zh": "Chinese", "de": "German", "es": "Spanish",
-        "ru": "Russian", "ko": "Korean", "fr": "French", "ja": "Japanese",
-        "pt": "Portuguese", "tr": "Turkish", "pl": "Polish", "ca": "Catalan",
-        "nl": "Dutch", "ar": "Arabic", "sv": "Swedish", "it": "Italian",
-        "id": "Indonesian", "hi": "Hindi", "fi": "Finnish", "vi": "Vietnamese",
-        "he": "Hebrew", "uk": "Ukrainian", "el": "Greek", "ms": "Malay",
-        "cs": "Czech", "ro": "Romanian", "da": "Danish", "hu": "Hungarian",
-        "ta": "Tamil", "no": "Norwegian", "th": "Thai", "ur": "Urdu",
-        "hr": "Croatian", "bg": "Bulgarian", "lt": "Lithuanian", "la": "Latin",
-        "mi": "Maori", "ml": "Malayalam", "cy": "Welsh", "sk": "Slovak",
-        "te": "Telugu", "fa": "Persian", "lv": "Latvian", "bn": "Bengali",
-        "sr": "Serbian", "az": "Azerbaijani", "sl": "Slovenian", "kn": "Kannada",
-        "et": "Estonian", "mk": "Macedonian", "br": "Breton", "eu": "Basque",
-        "is": "Icelandic", "hy": "Armenian", "ne": "Nepali", "mn": "Mongolian",
-        "bs": "Bosnian", "kk": "Kazakh", "sq": "Albanian", "sw": "Swahili",
-        "gl": "Galician", "mr": "Marathi", "pa": "Punjabi", "si": "Sinhala",
-        "km": "Khmer", "sn": "Shona", "yo": "Yoruba", "so": "Somali",
-        "af": "Afrikaans", "oc": "Occitan", "ka": "Georgian", "be": "Belarusian",
-        "tg": "Tajik", "sd": "Sindhi", "gu": "Gujarati", "am": "Amharic",
-        "yi": "Yiddish", "lo": "Lao", "uz": "Uzbek", "fo": "Faroese",
-        "ht": "Haitian Creole", "ps": "Pashto", "tk": "Turkmen", "nn": "Nynorsk",
-        "mt": "Maltese", "sa": "Sanskrit", "lb": "Luxembourgish", "my": "Myanmar",
-        "bo": "Tibetan", "tl": "Tagalog", "mg": "Malagasy", "as": "Assamese",
-        "tt": "Tatar", "haw": "Hawaiian", "ln": "Lingala", "ha": "Hausa",
-        "ba": "Bashkir", "jw": "Javanese", "su": "Sundanese",
-    }
+    WHISPER_LANGUAGES = LANGUAGE_NAMES
 
     def __init__(
         self,
@@ -288,10 +260,7 @@ class MultilingualASR:
         language: Optional[str] = None,  # None = auto-detect
         batch_size: int = 4,
     ):
-        if device == "auto":
-            device = "cuda" if torch.cuda.is_available() else "cpu"
-
-        self.device = device
+        self.device = resolve_device_string(device)
         self.language = language
         self.batch_size = batch_size
         self.model_size = model_size
@@ -375,20 +344,7 @@ class LanguageAnalyzer:
 
     def __init__(self, primary_language: Optional[str] = None, device: str = "cpu"):
         self.primary_language = primary_language
-        
-        if device == "auto":
-            self.device = 0 if torch.cuda.is_available() else -1
-        elif isinstance(device, int):
-            self.device = device
-        elif isinstance(device, str):
-            if device.startswith("cuda"):
-                self.device = 0
-            elif device == "cpu":
-                self.device = -1
-            else:
-                self.device = -1
-        else:
-            self.device = 0 if device.type == "cuda" else -1
+        self.device = resolve_pipeline_device(device)
         
         logger.info("Loading XLM-R model for Code-Switch Detection...")
         try:
@@ -625,7 +581,4 @@ class MeetingPipeline:
         )
 
     def save_transcript(self, transcript: MeetingTranscript, output_path: str):
-
-        with open(output_path, "w", encoding="utf-8") as f:
-            json.dump(transcript.to_dict(), f, ensure_ascii=False, indent=2)
-        logger.info(f"Transcript saved: {output_path}")
+        save_json(transcript.to_dict(), output_path, label="Transcript")

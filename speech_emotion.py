@@ -1,8 +1,5 @@
 
 
-import os
-import warnings
-import logging
 import numpy as np
 import torch
 import librosa
@@ -12,11 +9,14 @@ from dataclasses import dataclass, field
 
 from loguru import logger
 
-from transformers import logging as transformers_logging
-transformers_logging.set_verbosity_error()
-logging.getLogger("transformers.modeling_utils").setLevel(logging.ERROR)
+from utils import (
+    suppress_transformers_logging,
+    resolve_device_string,
+    resolve_pipeline_device,
+    EMOTION_EMOJI,
+)
 
-warnings.filterwarnings("ignore")
+suppress_transformers_logging()
 
 
 @dataclass
@@ -34,16 +34,9 @@ class SpeechEmotionResult:
     fused_emotion: str = "neutral"          # Final decision
     fused_confidence: float = 0.0
 
-    EMOTION_EMOJI = {
-        "happy": "😊", "neutral": "😐", "angry": "😠",
-        "sad": "😢", "fearful": "😨", "disgust": "🤢",
-        "surprised": "😲", "joy": "😊", "anger": "😠",
-        "fear": "😨", "sadness": "😢", "surprise": "😲",
-    }
-
     @property
     def emoji(self) -> str:
-        return self.EMOTION_EMOJI.get(self.fused_emotion, "❓")
+        return EMOTION_EMOJI.get(self.fused_emotion, "❓")
 
     def to_dict(self) -> dict:
         return {
@@ -181,10 +174,7 @@ class SpeechBrainEmotionClassifier:
     }
 
     def __init__(self, device: str = "auto", use_gpu: bool = None):
-        if device == "auto":
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        else:
-            self.device = device
+        self.device = resolve_device_string(device)
 
         self.model = None
         self._load_model()
@@ -268,19 +258,8 @@ class Wav2Vec2EmotionClassifier:
     }
 
     def __init__(self, device: str = "auto"):
-        if device == "auto":
-            self.device = "cuda" if torch.cuda.is_available() else "cpu"
-        else:
-            self.device = device
-
-        if self.device == "cuda" or (isinstance(self.device, int) and self.device >= 0):
-            pipeline_device = 0
-        elif isinstance(self.device, str) and self.device.startswith("cuda"):
-            pipeline_device = 0
-        elif isinstance(self.device, torch.device) and self.device.type == "cuda":
-            pipeline_device = 0
-        else:
-            pipeline_device = -1
+        self.device = resolve_device_string(device)
+        pipeline_device = resolve_pipeline_device(device)
 
         logger.info(f"Loading Wav2Vec2 emotion model: {self.MODEL_NAME}")
         try:
