@@ -1,9 +1,8 @@
 
 
+import os
 import re
 import json
-import warnings
-import logging
 from typing import Optional
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -17,9 +16,6 @@ from transformers import (
     AutoModelForSequenceClassification,
     AutoModelForTokenClassification,
 )
-from transformers import logging as transformers_logging
-transformers_logging.set_verbosity_error()
-logging.getLogger("transformers.modeling_utils").setLevel(logging.ERROR)
 
 from sentence_transformers import SentenceTransformer, util
 
@@ -27,11 +23,18 @@ from loguru import logger
 from rich.console import Console
 from rich.panel import Panel
 
-warnings.filterwarnings("ignore")
-console = Console()
+from utils import (
+    suppress_transformers_logging,
+    resolve_pipeline_device,
+    resolve_torch_device,
+    normalize_scores_list,
+    save_json,
+    load_lora_adapter,
+    EMOTION_EMOJI,
+)
 
-import os
-from peft import PeftModel
+suppress_transformers_logging()
+console = Console()
 
 
 @dataclass
@@ -40,14 +43,9 @@ class EmotionResult:
     score: float
     all_scores: dict = field(default_factory=dict)
 
-    LABEL_EMOJI = {
-        "joy": "😊", "neutral": "😐", "anger": "😠", "disgust": "🤢",
-        "fear": "😨", "sadness": "😢", "surprise": "😲",
-    }
-
     @property
     def emoji(self) -> str:
-        return self.LABEL_EMOJI.get(self.label, "❓")
+        return EMOTION_EMOJI.get(self.label, "❓")
 
 @dataclass
 class ActionItem:
@@ -154,28 +152,14 @@ class MeetingAnalysis:
         }
 
     def save(self, path: str):
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(self.to_dict(), f, ensure_ascii=False, indent=2)
-        logger.info(f"Analysis saved: {path}")
+        save_json(self.to_dict(), path, label="Analysis")
 
 class EmotionDetector:
 
     MODEL_NAME = "j-hartmann/emotion-english-distilroberta-base"
 
     def __init__(self, device: str = "auto"):
-        if device == "auto":
-            pipeline_device = 0 if torch.cuda.is_available() else -1
-        elif isinstance(device, int):
-            pipeline_device = device
-        elif isinstance(device, str):
-            if device.startswith("cuda"):
-                pipeline_device = 0
-            elif device == "cpu":
-                pipeline_device = -1
-            else:
-                pipeline_device = -1
-        else:
-            pipeline_device = 0 if device.type == "cuda" else -1
+        pipeline_device = resolve_pipeline_device(device)
 
         logger.info(f"Loading emotion model: {self.MODEL_NAME}")
         self.classifier = pipeline(
@@ -187,23 +171,12 @@ class EmotionDetector:
             max_length=512,
         )
 
-    @staticmethod
-    def _to_scores_list(raw) -> list[dict]:
-
-        if isinstance(raw, dict):
-            return [raw]
-        if raw and isinstance(raw[0], dict):
-            return raw          # already flat list of dicts
-        if raw and isinstance(raw[0], list):
-            return raw[0]       # batched: take first item
-        return raw
-
     def detect(self, text: str) -> EmotionResult:
         if not text.strip():
             return EmotionResult("neutral", 1.0, {"neutral": 1.0})
 
         raw = self.classifier(text[:512])
-        results = self._to_scores_list(raw)
+        results = normalize_scores_list(raw)
         all_scores = {r["label"].lower(): r["score"] for r in results}
         top = max(results, key=lambda x: x["score"])
         return EmotionResult(
@@ -218,7 +191,7 @@ class EmotionDetector:
         output = []
 
         for item in batch_raw:
-            results = self._to_scores_list(item)
+            results = normalize_scores_list(item)
             all_scores = {r["label"].lower(): r["score"] for r in results}
             top = max(results, key=lambda x: x["score"])
             output.append(EmotionResult(top["label"].lower(), top["score"], all_scores))
@@ -230,26 +203,14 @@ class SentimentAnalyzer:
     MODEL_NAME = "cardiffnlp/twitter-roberta-base-sentiment-latest"
 
     def __init__(self, device: str = "auto"):
-        if device == "auto":
-            pipeline_device = 0 if torch.cuda.is_available() else -1
-        elif isinstance(device, int):
-            pipeline_device = device
-        elif isinstance(device, str):
-            if device.startswith("cuda"):
-                pipeline_device = 0
-            elif device == "cpu":
-                pipeline_device = -1
-            else:
-                pipeline_device = -1
-        else:
-            pipeline_device = 0 if device.type == "cuda" else -1
+        pipeline_device = resolve_pipeline_device(device)
 
         logger.info(f"Loading sentiment model: {self.MODEL_NAME}")
         if os.path.exists("./lora_sentiment_adapter"):
             logger.info("Loading fine-tuned Sentiment LoRA adapter...")
             tokenizer = AutoTokenizer.from_pretrained(self.MODEL_NAME)
             model = AutoModelForSequenceClassification.from_pretrained(self.MODEL_NAME)
-            model = PeftModel.from_pretrained(model, "./lora_sentiment_adapter")
+            model = load_lora_adapter(model, "./lora_sentiment_adapter")
             self.classifier = pipeline(
                 "text-classification",
                 model=model,
@@ -267,24 +228,13 @@ class SentimentAnalyzer:
                 max_length=512,
             )
 
-    @staticmethod
-    def _to_scores_list(raw) -> list[dict]:
-
-        if isinstance(raw, dict):
-            return [raw]
-        if raw and isinstance(raw[0], dict):
-            return raw
-        if raw and isinstance(raw[0], list):
-            return raw[0]
-        return raw
-
     def analyze(self, text: str) -> float:
 
         if not text.strip():
             return 0.0
 
         raw = self.classifier(text[:512])
-        results = self._to_scores_list(raw)
+        results = normalize_scores_list(raw)
         scores = {r["label"].lower(): r["score"] for r in results}
 
         positive = scores.get("positive", scores.get("label_2", 0))
@@ -296,7 +246,7 @@ class SentimentAnalyzer:
         batch_raw = self.classifier(valid, batch_size=batch_size)
         output = []
         for item in batch_raw:
-            results = self._to_scores_list(item)
+            results = normalize_scores_list(item)
             scores = {r["label"].lower(): r["score"] for r in results}
             pos = scores.get("positive", scores.get("label_2", 0))
             neg = scores.get("negative", scores.get("label_0", 0))
@@ -308,26 +258,14 @@ class EntityExtractor:
     MODEL_NAME = "dslim/bert-base-NER"
 
     def __init__(self, device: str = "auto"):
-        if device == "auto":
-            pipeline_device = 0 if torch.cuda.is_available() else -1
-        elif isinstance(device, int):
-            pipeline_device = device
-        elif isinstance(device, str):
-            if device.startswith("cuda"):
-                pipeline_device = 0
-            elif device == "cpu":
-                pipeline_device = -1
-            else:
-                pipeline_device = -1
-        else:
-            pipeline_device = 0 if device.type == "cuda" else -1
+        pipeline_device = resolve_pipeline_device(device)
 
         logger.info(f"Loading NER model: {self.MODEL_NAME}")
         if os.path.exists("./lora_ner_adapter"):
             logger.info("Loading fine-tuned NER LoRA adapter...")
             tokenizer = AutoTokenizer.from_pretrained(self.MODEL_NAME)
             model = AutoModelForTokenClassification.from_pretrained(self.MODEL_NAME)
-            model = PeftModel.from_pretrained(model, "./lora_ner_adapter")
+            model = load_lora_adapter(model, "./lora_ner_adapter")
             self.ner = pipeline(
                 "ner",
                 model=model,
@@ -372,19 +310,12 @@ class MeetingSummarizer:
     MIN_OUTPUT_TOKENS = 40
 
     def __init__(self, device: str = "auto"):
-        if device == "auto":
-            self._device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        elif device in (0, -1) or isinstance(device, int):
-            self._device = torch.device("cuda" if device >= 0 else "cpu")
-        else:
-            self._device = torch.device(device)
+        self._device = resolve_torch_device(device)
 
         logger.info(f"Loading summarization model: {self.MODEL_NAME}")
         self.tokenizer = AutoTokenizer.from_pretrained(self.MODEL_NAME)
         self.model = AutoModelForSeq2SeqLM.from_pretrained(self.MODEL_NAME)
-        if os.path.exists("./lora_summarizer_adapter"):
-            logger.info("Loading fine-tuned Summarization LoRA adapter...")
-            self.model = PeftModel.from_pretrained(self.model, "./lora_summarizer_adapter")
+        self.model = load_lora_adapter(self.model, "./lora_summarizer_adapter")
         self.model.to(self._device)
         self.model.eval()
 
@@ -506,19 +437,12 @@ class ActionItemExtractor:
     ]
 
     def __init__(self, device: str = "auto"):
-        if device == "auto":
-            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        elif device in (0, -1) or isinstance(device, int):
-            self.device = torch.device("cuda" if device >= 0 else "cpu")
-        else:
-            self.device = torch.device(device)
+        self.device = resolve_torch_device(device)
 
         logger.info(f"Loading action item model: {self.MODEL_NAME}")
         self.tokenizer = AutoTokenizer.from_pretrained(self.MODEL_NAME)
         self.model = AutoModelForSeq2SeqLM.from_pretrained(self.MODEL_NAME)
-        if os.path.exists("./lora_action_items_adapter"):
-            logger.info("Loading fine-tuned Action Item LoRA adapter...")
-            self.model = PeftModel.from_pretrained(self.model, "./lora_action_items_adapter")
+        self.model = load_lora_adapter(self.model, "./lora_action_items_adapter")
         self.model.to(self.device)
         self.model.eval()
 

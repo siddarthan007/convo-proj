@@ -20,6 +20,8 @@ from rich.table import Table
 from rich.panel import Panel
 from rich.progress import track
 
+from utils import EMOTION_EMOJI, get_language_name
+
 console = Console()
 
 try:
@@ -60,7 +62,7 @@ def _print_full_report(transcript, analysis):
 
     console.print("\n[bold]👥 Per-Speaker Summaries:[/]")
     for spk, profile in analysis.speaker_profiles.items():
-        emo_emoji = {"joy": "😊", "neutral": "😐", "anger": "😠", "fear": "😨", "sadness": "😢", "surprise": "😲"}.get(profile.dominant_emotion, "❓")
+        emo_emoji = EMOTION_EMOJI.get(profile.dominant_emotion, "❓")
         console.print(f"\n  [bold cyan]{spk}[/] {emo_emoji}")
         console.print(f"  Talk: {profile.talk_time_percentage:.1f}% | Words: {profile.word_count} | Sentiment: {profile.avg_sentiment:+.2f}")
         console.print(f"  {profile.summary}")
@@ -204,11 +206,7 @@ def generate_speaker_profiles_html(speaker_profiles):
         summary = getattr(profile, "summary", "No summary available.") or "No summary available."
         action_items = getattr(profile, "action_items", []) or []
 
-        emo_emoji = {
-            "joy": "😊", "neutral": "😐", "anger": "😠", "fear": "😨", 
-            "sadness": "😢", "surprise": "😲", "disgust": "🤢",
-            "happy": "😊", "angry": "😠", "sad": "😢"
-        }.get(dominant_emotion.lower(), "👤")
+        emo_emoji = EMOTION_EMOJI.get(dominant_emotion.lower(), "👤")
         
         sent_style = 'color: #2ecc71;' if avg_sentiment > 0.1 else ('color: #e74c3c;' if avg_sentiment < -0.1 else '')
         sent_class = '' if (avg_sentiment > 0.1 or avg_sentiment < -0.1) else 'class="dashboard-text-secondary"'
@@ -364,11 +362,7 @@ def generate_multilingual_html(cs_analysis):
     lang_freq = cs_analysis.get("language_frequency", {}) or {}
     lang_badges = ""
     for lang, count in lang_freq.items():
-        lang_name = {
-            "en": "English", "zh": "Chinese", "fr": "French", "de": "German",
-            "es": "Spanish", "ja": "Japanese", "ar": "Arabic", "hi": "Hindi",
-            "pt": "Portuguese", "ru": "Russian", "pl": "Polish"
-        }.get(lang.lower(), lang.upper())
+        lang_name = get_language_name(lang)
         lang_badges += f"""
         <div style="background: rgba(66, 133, 244, 0.1); color: #4285f4; font-weight: bold; border-radius: 8px; padding: 8px 12px; display: inline-flex; flex-direction: column; align-items: center; min-width: 80px; text-align: center; border: 1px solid rgba(66, 133, 244, 0.2);">
             <span style="font-size: 9px; text-transform: uppercase; font-weight: normal;" class="dashboard-text-secondary">{lang_name}</span>
@@ -379,11 +373,7 @@ def generate_multilingual_html(cs_analysis):
     speakers = cs_analysis.get("multilingual_speakers", {}) or {}
     speakers_html = ""
     for spk, langs in speakers.items():
-        lang_names = [{
-            "en": "English", "zh": "Chinese", "fr": "French", "de": "German",
-            "es": "Spanish", "ja": "Japanese", "ar": "Arabic", "hi": "Hindi",
-            "pt": "Portuguese", "ru": "Russian", "pl": "Polish"
-        }.get(l.lower(), l.upper()) for l in langs]
+        lang_names = [get_language_name(lang_code) for lang_code in langs]
         speakers_html += f"""
         <div class="dashboard-list-item-border" style="display: flex; justify-content: space-between; align-items: center; padding: 8px 0;">
             <strong style="font-size: 13px;" class="dashboard-text-primary">👤 {spk}</strong>
