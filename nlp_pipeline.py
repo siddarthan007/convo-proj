@@ -361,7 +361,8 @@ class EntityExtractor:
                         "score": round(r["score"], 3),
                     })
             return entities
-        except Exception:
+        except Exception as e:
+            logger.warning(f"NER extraction failed for text ({len(text)} chars): {e}")
             return []
 
 class MeetingSummarizer:

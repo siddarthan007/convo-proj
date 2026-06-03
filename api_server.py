@@ -153,7 +153,8 @@ async def broadcast_progress(job_id: str, progress: float, message: str):
     for ws in ws_connections[job_id]:
         try:
             await ws.send_text(payload)
-        except Exception:
+        except Exception as e:
+            logger.debug(f"WebSocket send failed for job {job_id}, removing connection: {e}")
             dead_connections.append(ws)
 
     for ws in dead_connections:
@@ -240,8 +241,8 @@ async def process_audio_job(
     finally:
         try:
             Path(audio_path).unlink(missing_ok=True)
-        except Exception:
-            pass
+        except Exception as e:
+            logger.warning(f"Failed to clean up temp audio file {audio_path}: {e}")
 
 async def process_transcript_job(job_id: str, transcript_dict: dict):
 
@@ -298,9 +299,13 @@ async def process_transcript_job(job_id: str, transcript_dict: dict):
         await broadcast_progress(job_id, 1.0, "✅ Analysis complete!")
 
     except Exception as e:
+        error_msg = f"{type(e).__name__}: {str(e)}"
+        logger.error(f"Job {job_id} failed: {error_msg}")
+        logger.debug(traceback.format_exc())
         jobs[job_id].status = "failed"
-        jobs[job_id].error = str(e)
-        await broadcast_progress(job_id, -1, f"❌ Failed: {e}")
+        jobs[job_id].error = error_msg
+        jobs[job_id].message = f"Failed: {error_msg}"
+        await broadcast_progress(job_id, -1, f"❌ Failed: {error_msg}")
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):

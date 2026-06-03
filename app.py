@@ -8,13 +8,14 @@ from pathlib import Path
 from typing import Optional
 
 import torch
+from loguru import logger
+
 try:
     import torchaudio          # noqa: F401  (needed by core_pipeline)
 except ImportError:
-    pass
+    logger.warning("torchaudio not installed — core_pipeline features that depend on it may fail.")
 
 import gradio as gr
-from loguru import logger
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
@@ -31,8 +32,8 @@ try:
     SpeakerSegment   = _core.SpeakerSegment
     NLPPipeline      = _nlp.NLPPipeline
     MeetingAnalysis  = _nlp.MeetingAnalysis
-except Exception as _e:
-    logger.warning(f"Could not load pipeline modules: {_e}. Demo mode will use fallbacks.")
+except ImportError as _e:
+    logger.warning(f"Could not import pipeline modules: {_e}. Demo mode will use fallbacks.")
     MeetingPipeline = MeetingTranscript = SpeakerSegment = None
     NLPPipeline = MeetingAnalysis = None
 
@@ -521,7 +522,8 @@ def build_gradio_ui(hf_token: str) -> gr.Blocks:
                 )
                 return pipe, "Pipeline initialized ✓"
             except Exception as e:
-                return None, f"Error: {e}"
+                logger.exception(f"Pipeline initialization failed: {e}")
+                return None, f"Error initializing pipeline: {type(e).__name__}: {e}"
 
         def process_audio_fn(audio_path, num_spk, lang, pipe):
             _N = 12
@@ -726,6 +728,7 @@ def main():
                 theme=gr.themes.Soft(primary_hue="blue"),
             )
         except TypeError:
+            logger.debug("Gradio theme kwarg not supported in this version, launching without theme.")
             ui.launch(**launch_kwargs)
         return
 
