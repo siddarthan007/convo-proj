@@ -185,8 +185,11 @@ class AudioPreprocessor:
             features["pitch_mean_hz"] = float(np.nanmean(voiced_f0)) if len(voiced_f0) > 0 else 0.0
             features["pitch_std_hz"] = float(np.nanstd(voiced_f0)) if len(voiced_f0) > 0 else 0.0
             features["pitch_range_hz"] = float(np.nanmax(voiced_f0) - np.nanmin(voiced_f0)) if len(voiced_f0) > 0 else 0.0
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Pitch extraction failed for segment {start:.1f}-{end:.1f}s: {e}")
             features["pitch_mean_hz"] = 0.0
+            features["pitch_std_hz"] = 0.0
+            features["pitch_range_hz"] = 0.0
 
         rms = librosa.feature.rms(y=segment, frame_length=512, hop_length=256)[0]
         features["energy_mean"] = float(np.mean(rms))

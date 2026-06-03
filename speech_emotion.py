@@ -89,7 +89,8 @@ class ProsodicFeatureExtractor:
             else:
                 features.update({"f0_mean": 0.0, "f0_std": 0.0, "f0_range": 0.0,
                                   "f0_slope": 0.0, "voiced_fraction": 0.0})
-        except Exception:
+        except Exception as e:
+            logger.debug(f"Prosodic F0 extraction failed: {e}")
             features.update({"f0_mean": 0.0, "f0_std": 0.0, "f0_range": 0.0,
                               "f0_slope": 0.0, "voiced_fraction": 0.0})
 
@@ -241,7 +242,7 @@ class SpeechBrainEmotionClassifier:
             }
 
         except Exception as e:
-            logger.debug(f"SpeechBrain inference error: {e}")
+            logger.warning(f"SpeechBrain inference error: {e}")
             return {"label": "neutral", "confidence": 0.5, "all_probs": {"neutral": 0.5}}
 
 class Wav2Vec2EmotionClassifier:
@@ -314,7 +315,7 @@ class Wav2Vec2EmotionClassifier:
                 "all_probs": all_probs,
             }
         except Exception as e:
-            logger.debug(f"Wav2Vec2 emotion inference error: {e}")
+            logger.warning(f"Wav2Vec2 emotion inference error: {e}")
             return {"label": "neutral", "confidence": 0.5, "all_probs": {"neutral": 0.5}}
 
 
